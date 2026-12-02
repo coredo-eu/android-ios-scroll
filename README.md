@@ -1,3 +1,32 @@
+# Scroll Helper (fork)
+
+Fork of [pedrosatin/android-ios-scroll](https://github.com/pedrosatin/android-ios-scroll) at v1.6.1 (`58a7d62`). Current version: `1.6.1-fork4`.
+
+The fixes have been submitted upstream: [pedrosatin/android-ios-scroll#1](https://github.com/pedrosatin/android-ios-scroll/pull/1).
+
+Main goal: make the iPhone gesture work reliably. Tap the status bar and any list jumps to the top. Everything else is off by default here. The changes below remove side effects of the overlays.
+
+## Changes
+
+- **No touch dead zones.** Upstream keeps the scrollbar windows attached even when the scrollbar is off. Where two of them overlap (top-right), Android drops touches in other apps (`Dropping untrusted touch event`). Each overlay now exists only while its feature is enabled.
+- **Status bar tap is limited to the status bar.** The tap window is capped to the status bar height and stops taking touches while the status bar is hidden (fullscreen apps). Visibility comes from `getWindows()`, because overlay insets always report the status bar as hidden.
+- **Scroll-to-top stops at the top**, so it no longer triggers pull-to-refresh.
+- **Banking pause blocks the swipes as well as the scrollbar.** Sensitive app list: 93 banks, payment, brokerage, crypto and ID apps (package names checked on Google Play). Extra local entries go in `res/raw/sensitive_packages_local.txt` (gitignored).
+- **Other fixes:**
+  - no overlays on the lock screen;
+  - events from secondary displays and the keyboard are ignored;
+  - a stray condition that kept the 120 Hz frame loop running is fixed;
+  - track bounds reset on rotation;
+  - full cleanup in `onDestroy`.
+
+Known: with the scrollbar enabled, the drag area can cover the keyboard for about 1 s after a scroll.
+
+## Build (macOS)
+
+`./build-mac.sh [install]` uses the local Android SDK. To sign with your own key, set `KEYSTORE`, `KS_ALIAS` and `KS_PASS`; otherwise a debug key is used.
+
+---
+
 # Scroll Helper
 
 iOS-style right-edge scrollbar and status-bar tap-to-scroll-to-top for Android 10+ (`minSdkVersion 29`, `~33 KB`, zero dependencies).
