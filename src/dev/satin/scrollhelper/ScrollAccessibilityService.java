@@ -115,6 +115,17 @@ public class ScrollAccessibilityService extends AccessibilityService implements 
     private boolean animRunning = false;
     private long lastFrameNanos = 0L;
     private String currentPackage = "";
+    // fork: banking, payment and KYC/KYB websites pause the helper like banking apps.
+    private String browserHost = "";
+    private boolean sensitiveSite = false;
+    private boolean urlCheckPending = false;
+    private final Runnable urlCheck = new Runnable() {
+        @Override
+        public void run() {
+            urlCheckPending = false;
+            refreshBrowserHost();
+        }
+    };
 
     private static class ScrollTracker {
         int maxItemCountSeen = 0;
@@ -146,6 +157,14 @@ public class ScrollAccessibilityService extends AccessibilityService implements 
     private static final Set<String> IGNORED_PACKAGES = new HashSet<>();
     private static final Set<String> SENSITIVE_PACKAGES = new HashSet<>();
     private static final Set<String> NATIVE_SCROLLBAR_PACKAGES = new HashSet<>();
+    // fork: system confirmation UIs (permissions, passkeys, wallet) that refuse taps
+    // while another app's window covers the screen; paused with "Pause in banking apps".
+    private static final Set<String> PAUSE_SYSTEM_PACKAGES = new HashSet<>(java.util.Arrays.asList(
+            "com.google.android.permissioncontroller",
+            "com.android.permissioncontroller",
+            "com.android.credentialmanager",
+            "com.google.android.gms",
+            "com.google.android.apps.walletnfcrel"));
     static {
         IGNORED_PACKAGES.add("com.sec.android.app.launcher");
         IGNORED_PACKAGES.add("com.android.systemui");
@@ -428,6 +447,75 @@ public class ScrollAccessibilityService extends AccessibilityService implements 
 
     private boolean isUserExcludedPackage(String pkg) {
         return pkg != null && !pkg.isEmpty() && cachedExcluded.contains(pkg);
+    }
+
+    // fork: "paused" means fully off: no overlay windows and no injected swipes.
+    // Chrome and Google Play services refuse taps on their confirmation dialogs
+    // (site permissions such as the camera for KYC, passkeys, payments) while
+    // another app's window covers the screen, so hiding the drawing is not enough.
+    private boolean isPausedPackage(String pkg) {
+        return (shouldHideInBanks() && (SENSITIVE_PACKAGES.contains(pkg) || PAUSE_SYSTEM_PACKAGES.contains(pkg)))
+                || isUserExcludedPackage(pkg);
+    }
+
+    private boolean isPausedNow() {
+        return isPausedPackage(currentPackage)
+                || (shouldHideInBanks() && sensitiveSite && SensitiveSites.isBrowser(currentPackage));
+    }
+
+    private boolean wantTopWindow() {
+        return isTopTapEnabled() && !isPausedNow();
+    }
+
+    private boolean wantBarWindows() {
+        return isScrollbarEnabled() && !isPausedNow();
+    }
+
+    private void scheduleUrlCheck(long delayMs) {
+        if (urlCheckPending) return;
+        urlCheckPending = true;
+        handler.postDelayed(urlCheck, delayMs);
+    }
+
+    // Reads the host from the current browser's address bar. When the bar is not
+    // in the tree (scrolled away, fullscreen), the last known site is kept.
+    private void refreshBrowserHost() {
+        String[] ids = SensitiveSites.urlBarIds(currentPackage);
+        if (ids == null) return;
+        AccessibilityNodeInfo root;
+        try {
+            root = getRootInActiveWindow();
+        } catch (Exception e) {
+            return;
+        }
+        if (root == null) return;
+        String host = null;
+        try {
+            CharSequence rootPkg = root.getPackageName();
+            if (rootPkg == null || !currentPackage.equals(rootPkg.toString())) return;
+            for (String id : ids) {
+                java.util.List<AccessibilityNodeInfo> found = root.findAccessibilityNodeInfosByViewId(id);
+                if (found == null) continue;
+                for (AccessibilityNodeInfo n : found) {
+                    if (host == null && n != null && n.getText() != null) {
+                        host = SensitiveSites.hostOf(n.getText().toString());
+                    }
+                    recycleNode(n);
+                }
+                if (host != null) break;
+            }
+        } catch (Exception ignored) {
+        } finally {
+            recycleNode(root);
+        }
+        if (host == null || host.equals(browserHost)) return;
+        browserHost = host;
+        boolean sensitive = SensitiveSites.isSensitiveHost(host);
+        if (sensitive != sensitiveSite) {
+            sensitiveSite = sensitive;
+            if (sensitive) hideScrollbarImmediate();
+            syncBarWindows();
+        }
     }
 
     private boolean isDarkThemeActive() {
@@ -785,7 +873,7 @@ public class ScrollAccessibilityService extends AccessibilityService implements 
     // match the "Right-edge scrollbar" setting.
     private void syncBarWindows() {
         if (wm == null || !overlaysAdded) return;
-        boolean wantTop = isTopTapEnabled();
+        boolean wantTop = wantTopWindow();
         if (topTapView != null && topParams != null && wantTop != topWindowAttached) {
             try {
                 if (wantTop) {
@@ -798,7 +886,7 @@ public class ScrollAccessibilityService extends AccessibilityService implements 
             }
         }
         if (scrollBarView == null || grabView == null) return;
-        boolean want = isScrollbarEnabled();
+        boolean want = wantBarWindows();
         if (want == barWindowsAttached) return;
         if (want) {
             try {
@@ -927,7 +1015,7 @@ public class ScrollAccessibilityService extends AccessibilityService implements 
             ensureOverlaysAdded();
             if (!overlaysAdded) return;
         }
-        if (topWindowAttached != isTopTapEnabled() || barWindowsAttached != isScrollbarEnabled()) {
+        if (topWindowAttached != wantTopWindow() || barWindowsAttached != wantBarWindows()) {
             syncBarWindows();
         }
 
@@ -945,23 +1033,38 @@ public class ScrollAccessibilityService extends AccessibilityService implements 
         CharSequence pkgCs = event.getPackageName();
         String pkg = pkgCs != null ? pkgCs.toString() : "";
         if (event.getEventType() == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && isImePackage(pkg)) return;
+        if (type == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) {
+            // fork: only used to follow the browser's address bar.
+            if (pkg.equals(currentPackage) && SensitiveSites.isBrowser(pkg)) scheduleUrlCheck(300);
+            return;
+        }
 
         boolean isSelfApp = pkg.equals(getPackageName());
         boolean blockedPkg = IGNORED_PACKAGES.contains(pkg)
-                || (shouldHideInBanks() && SENSITIVE_PACKAGES.contains(pkg))
-                || isUserExcludedPackage(pkg)
+                || isPausedPackage(pkg)
+                || (pkg.equals(currentPackage) && isPausedNow())
                 || (!isSelfApp && shouldSkipNativeScrollbars() && NATIVE_SCROLLBAR_PACKAGES.contains(pkg));
 
         if (event.getEventType() == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             if (!pkg.isEmpty() && !pkg.equals(currentPackage)) {
                 currentPackage = pkg;
-                if (!isSelfApp && !IGNORED_PACKAGES.contains(pkg) && !SENSITIVE_PACKAGES.contains(pkg) && prefs != null) {
+                browserHost = "";
+                sensitiveSite = false;
+                if (SensitiveSites.isBrowser(pkg)) {
+                    refreshBrowserHost();
+                    scheduleUrlCheck(300);
+                }
+                if (!isSelfApp && !IGNORED_PACKAGES.contains(pkg) && !SENSITIVE_PACKAGES.contains(pkg)
+                        && !PAUSE_SYSTEM_PACKAGES.contains(pkg) && prefs != null) {
                     prefs.edit().putString(MainActivity.KEY_LAST_FOREGROUND_PKG, pkg).apply();
                 }
                 resetTrackBounds();
-                if (blockedPkg) {
+                if (blockedPkg || isPausedNow()) {
                     hideScrollbarImmediate();
                 }
+                syncBarWindows();
+            } else if (pkg.equals(currentPackage) && SensitiveSites.isBrowser(pkg)) {
+                scheduleUrlCheck(150);   // new tab or custom tab in the same browser
             }
             return;
         }
@@ -1407,8 +1510,7 @@ public class ScrollAccessibilityService extends AccessibilityService implements 
     private void scrollToTopBurst() {
         // fork: "Pause in banking apps" and the user's exclusions also
         // stop the injected swipes, not only the scrollbar drawing.
-        if ((shouldHideInBanks() && SENSITIVE_PACKAGES.contains(currentPackage))
-                || isUserExcludedPackage(currentPackage)) {
+        if (isPausedNow()) {
             return;
         }
         // Already at the top: a swipe-down would only trigger pull-to-refresh.
@@ -1422,8 +1524,7 @@ public class ScrollAccessibilityService extends AccessibilityService implements 
         targetFraction = 0f;
         boolean isSelfApp = currentPackage.equals(getPackageName());
         boolean blockedScrollbar = IGNORED_PACKAGES.contains(currentPackage)
-                || (shouldHideInBanks() && SENSITIVE_PACKAGES.contains(currentPackage))
-                || isUserExcludedPackage(currentPackage)
+                || isPausedNow()
                 || (!isSelfApp && shouldSkipNativeScrollbars() && NATIVE_SCROLLBAR_PACKAGES.contains(currentPackage));
 
         if (isScrollbarEnabled() && !blockedScrollbar) {
@@ -1632,6 +1733,7 @@ public class ScrollAccessibilityService extends AccessibilityService implements 
         Choreographer.getInstance().removeFrameCallback(this);
         animRunning = false;
         handler.removeCallbacksAndMessages(null);
+        urlCheckPending = false;
         if (prefs != null && prefsListenerRegistered) {
             prefs.unregisterOnSharedPreferenceChangeListener(prefsListener);
             prefsListenerRegistered = false;
@@ -1650,6 +1752,162 @@ public class ScrollAccessibilityService extends AccessibilityService implements 
         overlaysAdded = false;
     }
 
+
+    // fork: banking, payment, open-banking, 3-D Secure and KYC/KYB sites. A host matches a
+    // listed domain or any subdomain of it; hosts whose labels look like banking or
+    // identity checks ("bank", "banca", "banque", "kyc", "3ds", "acs", ...) match too.
+    static final class SensitiveSites {
+        private static final Map<String, String[]> URL_BARS = new HashMap<>();
+        private static final Set<String> DOMAINS = new HashSet<>();
+
+        static {
+            for (String p : new String[]{"com.android.chrome", "com.chrome.beta", "com.chrome.dev",
+                    "com.chrome.canary", "org.chromium.chrome", "com.brave.browser",
+                    "com.microsoft.emmx", "com.vivaldi.browser", "com.kiwibrowser.browser",
+                    "com.yandex.browser", "com.opera.browser", "com.opera.gx"}) {
+                URL_BARS.put(p, new String[]{p + ":id/url_bar", p + ":id/url_field"});
+            }
+            URL_BARS.put("com.sec.android.app.sbrowser",
+                    new String[]{"com.sec.android.app.sbrowser:id/location_bar_edit_text"});
+            for (String p : new String[]{"org.mozilla.firefox", "org.mozilla.firefox_beta",
+                    "org.mozilla.fenix", "org.mozilla.focus", "org.mozilla.klar"}) {
+                URL_BARS.put(p, new String[]{p + ":id/mozac_browser_toolbar_url_view",
+                        p + ":id/url_bar_title"});
+            }
+            URL_BARS.put("com.duckduckgo.mobile.android",
+                    new String[]{"com.duckduckgo.mobile.android:id/omnibarTextInput"});
+
+            String[] d = {
+                // payments, wallets, BNPL, money transfer
+                "paypal.com", "paypal.me", "stripe.com", "adyen.com", "checkout.com", "braintreegateway.com",
+                "squareup.com", "square.link", "klarna.com", "afterpay.com", "clearpay.co.uk", "affirm.com",
+                "scalapay.com", "wise.com", "transferwise.com", "revolut.com", "n26.com", "monzo.com",
+                "bunq.com", "skrill.com", "neteller.com", "paysafe.com", "paysafecard.com", "payoneer.com",
+                "worldpay.com", "globalpayments.com", "opayo.co.uk", "nets.eu", "nexi.it", "nexigroup.com",
+                "mollie.com", "paddle.com", "2checkout.com", "verifone.cloud", "worldline.com",
+                "saferpay.com", "datatrans.com", "payone.com", "computop.com", "unzer.com", "payu.com",
+                "payu.cz", "payu.pl", "przelewy24.pl", "tpay.com", "blik.com", "trustly.com", "sofort.com",
+                "giropay.de", "ideal.nl", "payconiq.be", "twint.ch", "satispay.com", "bizum.es",
+                "mobilepay.dk", "vipps.no", "swish.nu", "gopay.cz", "gopay.com", "comgate.cz", "thepay.cz",
+                "gpwebpay.com", "gpwebpay.cz", "rapyd.net", "nuvei.com", "airwallex.com", "nium.com",
+                "thunes.com", "2c2p.com", "hitpayapp.com", "aspireapp.com", "razorpay.com", "cashfree.com",
+                "paytm.com", "phonepe.com", "alipay.com", "pay.weixin.qq.com", "pay.google.com",
+                "payments.google.com", "wallet.google.com", "pay.amazon.com", "payments.amazon.com",
+                "cash.app", "venmo.com", "zellepay.com", "remitly.com", "westernunion.com", "moneygram.com",
+                "xoom.com", "worldremit.com", "paysera.com", "paysera.lt", "ecommpay.com", "paymentwall.com",
+                "fondy.eu", "liqpay.ua", "wayforpay.com", "yoomoney.ru", "kaspi.kz", "payme.uz", "click.uz",
+                "tide.co", "mercury.com", "brex.com", "ramp.com", "chime.com", "youtrip.com", "wirex.com",
+                // crypto exchanges and on-ramps
+                "coinbase.com", "binance.com", "kraken.com", "bitstamp.net", "bitpanda.com", "crypto.com",
+                "okx.com", "bybit.com", "kucoin.com", "gemini.com", "bitfinex.com", "gate.io", "htx.com",
+                "mexc.com", "bitget.com", "bitvavo.com", "coinmate.io", "anycoin.cz", "moonpay.com",
+                "ramp.network", "transak.com", "banxa.com", "simplex.com", "mercuryo.io", "nexo.com",
+                "blockchain.com", "uphold.com", "bitso.com",
+                // open banking and account aggregation
+                "plaid.com", "truelayer.com", "tink.com", "yapily.com", "saltedge.com", "gocardless.com",
+                "nordigen.com", "finapi.io", "token.io", "kosma.com", "finicity.com", "mx.com", "yodlee.com",
+                "akoya.com", "belvo.com", "enablebanking.com", "powens.com", "fintecture.com", "volt.io",
+                // 3-D Secure / card authentication
+                "cardinalcommerce.com", "3dsecure.io", "arcot.com", "securesuite.net", "securesuite.co.uk",
+                "modirum.com", "rsa3dsauth.com", "wlp-acs.com", "netcetera.com", "netcetera-cloud-payment.ch",
+                // identity verification, KYC, KYB, AML
+                "sumsub.com", "onfido.com", "veriff.com", "veriff.me", "jumio.com", "jumio.ai", "netverify.com",
+                "idnow.de", "idnow.io", "idnow.eu", "withpersona.com", "trulioo.com", "shuftipro.com",
+                "ondato.com", "idenfy.com", "au10tix.com", "incode.com", "signicat.com", "fourthline.com",
+                "yoti.com", "gbgplc.com", "gbg.com", "idscan.com", "idscan.net", "complycube.com", "didit.me",
+                "kycaid.com", "mitek.com", "mitekcloud.com", "idology.com", "socure.com", "alloy.com",
+                "alloy.co", "middesk.com", "kyckr.com", "zignsec.com", "usesmileid.com", "smileidentity.com",
+                "smileid.com", "facephi.com", "regulaforensics.com", "nect.com", "webid-solutions.de",
+                "webid-solutions.com", "postident.deutschepost.de", "verimi.de", "verimi.com", "itsme-id.com",
+                "itsme.be", "frejaeid.com", "mitid.dk", "nemid.nu", "smart-id.com", "sk.ee", "eparaksts.lv",
+                "idin.nl", "scrive.com", "idcheck.io", "ariadnext.com", "ubble.ai", "idmerit.com",
+                "idwise.com", "identomat.com", "vouched.id", "berbix.com", "onefootprint.com", "prove.com",
+                "ekata.com", "ballerine.com", "ballerine.io", "getid.com", "getid.ee", "veridas.com",
+                "electronicid.eu", "namirial.com", "infocert.it", "authenteq.com", "passbase.com",
+                "ondorse.co", "vespia.io", "creditsafe.com", "dnb.com", "bvdinfo.com", "complyadvantage.com",
+                "kompany.com", "duedil.com", "id.me", "login.gov", "account.gov.uk", "singpass.gov.sg",
+                "corppass.gov.sg", "acra.gov.sg", "identita.gov.cz", "eidentita.cz", "mojeid.cz",
+                // banks and brokers whose domain does not say "bank"
+                "csob.cz", "csob.sk", "kb.cz", "csas.cz", "servis24.cz", "rb.cz", "moneta.cz", "fio.cz",
+                "creditas.cz", "slsp.sk", "vub.sk", "sparkasse.de", "sparkasse.at", "dkb.de", "comdirect.de",
+                "raiffeisen.at", "raiffeisen.ch", "raiffeisen.ru", "ing.com", "ing.de", "ing.at", "ing.nl",
+                "ing.pl", "ing.be", "abnamro.nl", "knab.nl", "triodos.nl", "bnpparibas.com", "bnpparibas.fr",
+                "bnpparibas.pl", "societegenerale.fr", "credit-agricole.fr", "credit-agricole.pl", "lcl.fr",
+                "boursorama.com", "caisse-epargne.fr", "unicredit.it", "intesasanpaolo.com", "fineco.it",
+                "bbva.es", "bbva.com", "santander.com", "santander.co.uk", "santander.de", "santander.pl",
+                "santander.es", "hsbc.com", "hsbc.co.uk", "hsbc.com.sg", "barclays.co.uk", "barclays.com",
+                "natwest.com", "rbs.co.uk", "halifax.co.uk", "nationwide.co.uk", "tsb.co.uk",
+                "firstdirect.com", "coutts.com", "virginmoney.com", "ubs.com", "credit-suisse.com",
+                "postfinance.ch", "zkb.ch", "juliusbaer.com", "swissquote.com", "neon-free.ch", "yuh.com",
+                "seb.se", "seb.lt", "seb.ee", "seb.lv", "nordea.com", "nordea.fi", "nordea.se", "nordea.dk",
+                "dnb.no", "op.fi", "luminor.lt", "luminor.ee", "luminor.lv", "lhv.ee", "citadele.lv",
+                "pkobp.pl", "ipko.pl", "pekao.com.pl", "chase.com", "wellsfargo.com", "citi.com",
+                "capitalone.com", "americanexpress.com", "discover.com", "pnc.com", "truist.com", "ally.com",
+                "schwab.com", "fidelity.com", "vanguard.com", "sofi.com", "navyfederal.org", "usaa.com",
+                "regions.com", "53.com", "key.com", "huntington.com", "mtb.com", "svb.com", "jpmorgan.com",
+                "morganstanley.com", "goldmansachs.com", "marcus.com", "interactivebrokers.com", "ibkr.com",
+                "etoro.com", "trading212.com", "degiro.com", "degiro.cz", "degiro.de", "xtb.com",
+                "plus500.com", "robinhood.com", "webull.com", "freetrade.io", "lightyear.com",
+                "scalable.capital", "traderepublic.com", "flatex.de", "flatex.at", "portu.cz", "fondee.cz",
+                "patria.cz", "ig.com", "oanda.com", "exante.eu", "etrade.com", "dbs.com", "dbs.com.sg",
+                "posb.com.sg", "ocbc.com", "uob.com", "uob.com.sg", "uobgroup.com", "sc.com", "cimb.com",
+                "gxs.com.sg", "sbi.co.in", "onlinesbi.sbi", "kotak.com", "tinkoff.ru", "vtb.ru", "jusan.kz",
+                "forte.kz", "ffin.kz", "bcc.kz", "bakai.kg", "kicb.net", "rsk.kg", "privat24.ua", "pumb.ua",
+                "emiratesnbd.com", "adcb.com", "mashreq.com", "wio.io", "cbd.ae", "dib.ae"
+            };
+            DOMAINS.addAll(java.util.Arrays.asList(d));
+        }
+
+        private static final String[] TOKEN_PARTS = {"bank", "banc", "banq", "kyc", "kyb"};
+        private static final Set<String> TOKENS = new HashSet<>(java.util.Arrays.asList(
+                "idv", "3ds", "3ds2", "3dsecure", "secure3d", "3dsauth", "acs", "acs2", "securecode",
+                "safekey", "idcheck", "pay", "payment", "payments", "paygate", "checkout"));
+
+        static boolean isBrowser(String pkg) {
+            return pkg != null && URL_BARS.containsKey(pkg);
+        }
+
+        static String[] urlBarIds(String pkg) {
+            return pkg == null ? null : URL_BARS.get(pkg);
+        }
+
+        // "https://ib.fio.cz/ib/login" or "ib.fio.cz/ib/login" -> "ib.fio.cz"; search text -> null.
+        static String hostOf(String text) {
+            String t = text.trim().toLowerCase(java.util.Locale.ROOT);
+            if (t.isEmpty() || t.indexOf(' ') >= 0) return null;
+            int scheme = t.indexOf("://");
+            if (scheme >= 0) t = t.substring(scheme + 3);
+            int at = t.indexOf('@');
+            int slash = t.indexOf('/');
+            if (at >= 0 && (slash < 0 || at < slash)) t = t.substring(at + 1);
+            int end = t.length();
+            for (char c : new char[]{'/', '?', '#', ':'}) {
+                int i = t.indexOf(c);
+                if (i >= 0 && i < end) end = i;
+            }
+            t = t.substring(0, end);
+            if (t.startsWith("www.")) t = t.substring(4);
+            if (t.endsWith(".")) t = t.substring(0, t.length() - 1);
+            return t.indexOf('.') > 0 ? t : null;
+        }
+
+        static boolean isSensitiveHost(String host) {
+            if (host == null || host.isEmpty()) return false;
+            for (String h = host; ; ) {
+                if (DOMAINS.contains(h)) return true;
+                int dot = h.indexOf('.');
+                if (dot < 0) break;
+                h = h.substring(dot + 1);
+            }
+            for (String token : host.split("[.-]")) {
+                if (TOKENS.contains(token)) return true;
+                for (String part : TOKEN_PARTS) {
+                    if (token.contains(part)) return true;
+                }
+            }
+            return false;
+        }
+    }
 
     private class ScrollBarView extends View {
         private final Paint thumbPaint = new Paint(Paint.ANTI_ALIAS_FLAG);

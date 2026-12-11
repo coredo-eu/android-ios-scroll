@@ -197,7 +197,7 @@ public class MainActivity extends Activity {
         optsGroup.addView(buildDivider(d));
         optsGroup.addView(buildSwitchRow(d, prefs, KEY_ENABLE_TOP_TAP, true, "Tap status bar to scroll top"));
         optsGroup.addView(buildDivider(d));
-        optsGroup.addView(buildSwitchRow(d, prefs, KEY_HIDE_IN_BANKS, true, "Pause in banking apps"));
+        optsGroup.addView(buildSwitchRow(d, prefs, KEY_HIDE_IN_BANKS, true, "Pause in banking apps and sites"));
         optsGroup.addView(buildDivider(d));
         TextView a11yNote = new TextView(this);
         a11yNote.setText("This app has no notification of its own. Any Accessibility tile in the shade is from the system while the service is on — turn the service off above to remove it.");
