@@ -1826,7 +1826,12 @@ public class ScrollAccessibilityService extends AccessibilityService implements 
                 "electronicid.eu", "namirial.com", "infocert.it", "authenteq.com", "passbase.com",
                 "ondorse.co", "vespia.io", "creditsafe.com", "dnb.com", "bvdinfo.com", "complyadvantage.com",
                 "kompany.com", "duedil.com", "id.me", "login.gov", "account.gov.uk", "singpass.gov.sg",
-                "corppass.gov.sg", "acra.gov.sg", "identita.gov.cz", "eidentita.cz", "mojeid.cz",
+                "corppass.gov.sg", "acra.gov.sg", "identita.gov.cz", "eidentita.cz", "identitaobcana.cz",
+                "mojeid.cz", "acuant.com", "idemia.com", "innovatrics.com", "intellicheck.com", "fractal.id",
+                "synaps.io", "blockpass.org", "passfort.com", "fenergo.com", "napier.ai", "seon.io",
+                "sardine.ai", "hyperverge.co", "uqudo.com", "trustdock.io", "faceki.com", "lseg.com",
+                "refinitiv.com", "dowjones.com", "lexisnexis.com", "dilisense.com", "namescan.io",
+                "notabene.id", "chainalysis.com", "elliptic.co", "scorechain.com", "crystalintelligence.com",
                 // banks and brokers whose domain does not say "bank"
                 "csob.cz", "csob.sk", "kb.cz", "csas.cz", "servis24.cz", "rb.cz", "moneta.cz", "fio.cz",
                 "creditas.cz", "slsp.sk", "vub.sk", "sparkasse.de", "sparkasse.at", "dkb.de", "comdirect.de",
@@ -1861,7 +1866,8 @@ public class ScrollAccessibilityService extends AccessibilityService implements 
         private static final String[] TOKEN_PARTS = {"bank", "banc", "banq", "kyc", "kyb"};
         private static final Set<String> TOKENS = new HashSet<>(java.util.Arrays.asList(
                 "idv", "3ds", "3ds2", "3dsecure", "secure3d", "3dsauth", "acs", "acs2", "securecode",
-                "safekey", "idcheck", "pay", "payment", "payments", "paygate", "checkout"));
+                "safekey", "idcheck", "verify", "verification", "identity", "aml", "pay", "payment", "payments",
+                "paygate", "checkout"));
 
         static boolean isBrowser(String pkg) {
             return pkg != null && URL_BARS.containsKey(pkg);
