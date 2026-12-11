@@ -165,14 +165,11 @@ public class ScrollAccessibilityService extends AccessibilityService implements 
         SENSITIVE_PACKAGES.add("app.phantom");
         SENSITIVE_PACKAGES.add("at.erstebank.george");
         SENSITIVE_PACKAGES.add("atws.app");
-        SENSITIVE_PACKAGES.add("br.com.intermedium");
-        SENSITIVE_PACKAGES.add("br.gov.caixa.tem");
         SENSITIVE_PACKAGES.add("co.mona.android");
         SENSITIVE_PACKAGES.add("co.uk.getmondo");
         SENSITIVE_PACKAGES.add("com.alipay.antbank.sg.portal");
         SENSITIVE_PACKAGES.add("com.americanexpress.android.acctsvcs.us");
         SENSITIVE_PACKAGES.add("com.barclays.android.barclaysmobilebanking");
-        SENSITIVE_PACKAGES.add("com.binance.dev");
         SENSITIVE_PACKAGES.add("com.binance.us");
         SENSITIVE_PACKAGES.add("com.bitcoin.mwallet");
         SENSITIVE_PACKAGES.add("com.bitfinex.mobileapp");
@@ -197,16 +194,13 @@ public class ScrollAccessibilityService extends AccessibilityService implements 
         SENSITIVE_PACKAGES.add("com.htsu.hsbcpersonalbanking");
         SENSITIVE_PACKAGES.add("com.infonow.bofa");
         SENSITIVE_PACKAGES.add("com.ing.mobile");
-        SENSITIVE_PACKAGES.add("com.itau");
         SENSITIVE_PACKAGES.add("com.kraken.invest.app");
         SENSITIVE_PACKAGES.add("com.kraken.trade");
         SENSITIVE_PACKAGES.add("com.kubi.kucoin");
         SENSITIVE_PACKAGES.add("com.kucoin.wallet");
         SENSITIVE_PACKAGES.add("com.ledger.live");
-        SENSITIVE_PACKAGES.add("com.mercadopago.wallet");
         SENSITIVE_PACKAGES.add("com.mexcpro.client");
         SENSITIVE_PACKAGES.add("com.mycelium.wallet");
-        SENSITIVE_PACKAGES.add("com.nu.production");
         SENSITIVE_PACKAGES.add("com.ocbc.mobile");
         SENSITIVE_PACKAGES.add("com.okinc.okex.gp");
         SENSITIVE_PACKAGES.add("com.paypal.android.p2pmobile");
@@ -1373,28 +1367,41 @@ public class ScrollAccessibilityService extends AccessibilityService implements 
         int visited = 0;
         boolean sawScrollable = false;
         Rect r = new Rect();
-        while (!queue.isEmpty() && visited < 400) {
-            AccessibilityNodeInfo n = queue.poll();
-            visited++;
-            if (n == null) continue;
-            if (n.isScrollable() && n.isVisibleToUser()) {
-                n.getBoundsInScreen(r);
-                if (r.height() >= 200 * cachedDensity) {
-                    sawScrollable = true;
-                    for (AccessibilityNodeInfo.AccessibilityAction a : n.getActionList()) {
-                        if (a.getId() == AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
-                                || a.getId() == android.R.id.accessibilityActionScrollUp) {
-                            return 1;
+        try {
+            while (!queue.isEmpty() && visited < 400) {
+                AccessibilityNodeInfo n = queue.poll();
+                visited++;
+                if (n == null) continue;
+                if (n.isScrollable() && n.isVisibleToUser()) {
+                    n.getBoundsInScreen(r);
+                    if (r.height() >= 200 * cachedDensity) {
+                        sawScrollable = true;
+                        for (AccessibilityNodeInfo.AccessibilityAction a : n.getActionList()) {
+                            if (a.getId() == AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+                                    || a.getId() == android.R.id.accessibilityActionScrollUp) {
+                                recycleNode(n);
+                                return 1;
+                            }
                         }
                     }
                 }
+                for (int i = 0; i < n.getChildCount(); i++) {
+                    AccessibilityNodeInfo c = n.getChild(i);
+                    if (c != null) queue.add(c);
+                }
+                recycleNode(n);
             }
-            for (int i = 0; i < n.getChildCount(); i++) {
-                AccessibilityNodeInfo c = n.getChild(i);
-                if (c != null) queue.add(c);
-            }
+            return sawScrollable ? 0 : -1;
+        } finally {
+            for (AccessibilityNodeInfo q : queue) recycleNode(q);
         }
-        return sawScrollable ? 0 : -1;
+    }
+
+    // Nodes obtained from the window must be recycled before API 33;
+    // from API 33 recycle() is a no-op.
+    @SuppressWarnings("deprecation")
+    private static void recycleNode(AccessibilityNodeInfo n) {
+        if (n != null && android.os.Build.VERSION.SDK_INT < 33) n.recycle();
     }
 
     private void scrollToTopBurst() {
